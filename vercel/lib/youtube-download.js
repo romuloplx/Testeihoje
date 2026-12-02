@@ -118,9 +118,28 @@ function sanitizeVideoFilename(value) {
 
 async function getResolver() {
   if (!resolverPromise) {
-    resolverPromise = import('@distube/ytdl-core').then(({ Ytdl }) => {
+    resolverPromise = import('@distube/ytdl-core').then(async ({ Ytdl, Client, createPoTokenProvider }) => {
       if (typeof Ytdl !== 'function') throw new Error('Resolvedor de vídeo indisponível.');
-      return new Ytdl({ lang: 'en', country: 'US', timeoutMs: 25000 });
+      const { fetchWithLargeHeaderFallback } = require('./large-header-fetch');
+      const options = {
+        lang: 'en',
+        country: 'US',
+        timeoutMs: 25000,
+        fetch: fetchWithLargeHeaderFallback
+      };
+      if (typeof createPoTokenProvider === 'function' && Client && Client.Mweb) {
+        try {
+          options.getPoToken = await createPoTokenProvider({
+            timeoutMs: 25000,
+            fetch: fetchWithLargeHeaderFallback
+          });
+          options.clients = [Client.Mweb, Client.VisionOS];
+        } catch (error) {
+          // Metadata extraction still works through clients that do not need a token.
+          console.warn('[youtube-download] PO Token indisponível; usando clientes de contingência:', error && error.message || error);
+        }
+      }
+      return new Ytdl(options);
     }).catch(error => {
       resolverPromise = null;
       throw error;

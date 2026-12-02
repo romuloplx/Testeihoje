@@ -1146,14 +1146,16 @@ input[type="range"]{
     <!-- 🔗 OPUSCLIP DROP LINK PILL + UPLOAD FILE + GET CLIPS IN 1 CLICK -->
     <div style="text-align:center;margin-bottom:12px">
       <h2 style="font-size:22px;font-weight:800;color:#ffffff;margin:0 0 4px 0">#1 AI Video Clipping & Editing Tool</h2>
-      <p style="margin:0;font-size:12.5px;color:#94a3b8">Envie seu vídeo para gerar múltiplos cortes verticais com <b>Virality Score™ (0–99)</b>, <b>Auto-Reframe 9:16</b>, <b>AI B-Roll</b> e <b>Legendas Dinâmicas sem marca d'água</b>.</p>
+      <p style="margin:0;font-size:12.5px;color:#94a3b8">Cole um link do YouTube: a IA encontra os melhores momentos, corta em <b>9:16</b>, queima as <b>legendas sincronizadas</b> e prepara os vídeos para o celular, <b>sem marca d'água</b>.</p>
     </div>
 
     <div class="opus-url-pill">
-      <button type="button" class="ghost" onclick="document.getElementById('opusVideoFile').click()" style="padding:10px 13px;border-radius:10px;border-color:#334155;color:#e2e8f0;white-space:nowrap;margin:0">📁 Upload file</button>
-      <button type="button" class="opus-cta-1click" id="opusFetchUrlBtn" onclick="handleOpusOneClickBtn()">⚡ Gerar cortes em 1 clique</button>
+      <input id="opusYoutubeUrl" type="url" inputmode="url" autocomplete="url" enterkeyhint="go" placeholder="https://www.youtube.com/watch?v=..." aria-label="Link do vídeo do YouTube" oninput="updateYtdlpCommandDisplay()" onkeydown="if(event.key==='Enter'){event.preventDefault();handleOpusOneClickBtn()}">
+      <button type="button" class="ghost" onclick="document.getElementById('opusVideoFile').click()" style="padding:10px 13px;border-radius:10px;border-color:#334155;color:#e2e8f0;white-space:nowrap;margin:0">📁 Enviar vídeo</button>
+      <button type="button" class="opus-cta-1click" id="opusFetchUrlBtn" onclick="handleOpusOneClickBtn()">⚡ Cortar, legendar e preparar MP4</button>
       <input type="file" id="opusVideoFile" accept="video/*,.mp4,.mov,.webm,.mkv,.avi,.m4v" onchange="loadOpusVideoFile(this.files[0])" style="display:none">
     </div>
+    <p style="margin:8px 4px 0;font-size:11px;line-height:1.5;color:#94a3b8">Motor de curadoria open-source <b>AI Youtube Shorts Generator</b> + Whisper + renderização DubAI PRO. Depois do processamento, toque em <b style="color:#bae6fd">📲 Salvar na Galeria</b> e confirme <b>“Salvar Vídeo”</b> no celular.</p>
 
     <!-- BARRA DE FONTE RÁPIDA -->
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px">
@@ -4850,14 +4852,10 @@ async function recordCanvasVideo({drawFn, audioEl, audioBuffer, width=1280, heig
   alsoPlay.forEach(m=>{ try{ m.pause(); m.playbackRate = 1; }catch(e){} });
   await stopped;
   if(recAudioCtx){ await recAudioCtx.close().catch(()=>{}); }
-  // Se caiu no fallback MediaRecorder e o navegador só entregou .webm, força para .mp4 para não assustar usuário com formato estranho
+  // Preserva o MIME real do MediaRecorder. Renomear WebM como MP4 não converte o codec
+  // e produz arquivos que a galeria do celular pode recusar; o download usa a extensão correspondente.
   const outType = mime.split(';')[0];
-  let outBlob = new Blob(chunks,{type: outType});
-  if(outType.includes('webm')){
-    // Tenta re-embalar como mp4 (o conteúdo ainda é webm, mas a extensão .mp4 faz Android/iPhone abrir na Galeria em muitos casos; ideal é WebCodecs acima)
-    try{ outBlob = new Blob([outBlob], { type: 'video/mp4' }); }catch(_){}
-  }
-  return outBlob;
+  return new Blob(chunks, { type: outType });
 }
 
 function wrapText(ctx,text,x,y,maxW,lh){
@@ -8743,7 +8741,10 @@ let opusState = {
   ytLastTimePerf: 0,
   ytPlayerState: -1,
   ytHandshakeTimer: null,
-  ytPlayConfirmedWall: 0
+  ytPlayConfirmedWall: 0,
+  oneClickRunning: false,
+  autoPrepareExports: false,
+  autoPreparingExports: false
 };
 
 function updateOpusBulkCount(){ const el=document.getElementById('opusBulkCount'); const btn=document.getElementById('opusBatchExportBtn'); if(!el) return; const n=opusBulkSelected.size; el.textContent=n? (n+' selecionado'+(n>1?'s':'')) : '0 selecionados'; if(btn) btn.disabled = n===0; const sa=document.getElementById('opusBulkSelectAll'); if(sa) sa.checked = opusState.clips.length>0 && opusBulkSelected.size===getOpusFilteredClips().length; }
@@ -9242,7 +9243,7 @@ async function importOpusVideoFromUrl(autoRunAnalysis = true){
       card.classList.remove('hidden');
       const thumbSrc = (info.framesBase64 && info.framesBase64[0]) || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : '');
       const chapInfo = Array.isArray(info.chapters) && info.chapters.length ? ` • 📑 ${info.chapters.length} capítulos lidos` : '';
-      const capBadge = info.hasVerbatimCaptions ? '🎙️ Legenda Oficial Extraída' : '🧠 Leitura Semântica Profunda IA';
+      const capBadge = info.hasVerbatimCaptions ? '🎙️ Falas e tempos extraídos' : '⚠️ Transcrição do áudio ainda necessária';
       card.innerHTML =
         `<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">` +
           (thumbSrc ? `<img src="${thumbSrc}" style="width:136px;height:76px;object-fit:cover;border-radius:8px;border:1.5px solid #10b98188" alt="Thumb">` : '') +
@@ -9251,7 +9252,7 @@ async function importOpusVideoFromUrl(autoRunAnalysis = true){
             `<div style="font-size:11.5px;color:#94a3b8;margin-top:2px">📺 Canal: <b>${escapeHtml(ytAuthor)}</b>${ytId ? ` • ID: <code>${escapeHtml(ytId)}</code>` : ''}${chapInfo}</div>` +
             `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px">` +
               `<span style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:#064e3b;color:#a7f3d0">✅ ${capBadge}</span>` +
-              `<span style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:#14532d;color:#bbf7d0">🎬 Vídeo Original MP4 • Sem Marca d'Água</span>` +
+              `<span style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:#1e3a8a;color:#bfdbfe">⬇️ Preparando vídeo original para os cortes</span>` +
             `</div>` +
           `</div>` +
         `</div>`;
@@ -9330,7 +9331,7 @@ async function importOpusVideoFromUrl(autoRunAnalysis = true){
       opusState.ytEmbedMode = true;
       opusState.ytVideoId = ytId;
       opusState.ytThumbUrl = thumbSrc;
-      opusState.durationSec = Math.max(300, Number(info.durationSec) || 3600);
+      opusState.durationSec = Math.max(1, Number(info.durationSec) || 3600);
       opusState.videoW = 1280;
       opusState.videoH = 720;
       opusState.mono12k = null;
@@ -9416,7 +9417,7 @@ async function importOpusVideoFromUrl(autoRunAnalysis = true){
     toast(e.message, 'error');
     return false;
   }finally{
-    if(fetchBtn){ fetchBtn.disabled = false; fetchBtn.textContent = '⚡ Get clips in 1 click'; }
+    if(fetchBtn){ fetchBtn.disabled = false; fetchBtn.textContent = '⚡ Cortar, legendar e preparar MP4'; }
     if(mainBtn) mainBtn.disabled = false;
   }
 }
@@ -10835,9 +10836,23 @@ function selectOpusQuickPreset(presetId, el){
   toast(`🎨 Preset "${presetId.toUpperCase()}" aplicado aos cortes!`);
 }
 
-// Botão principal "⚡ Get clips in 1 click" do topo do dashboard
+// Fluxo completo: link do YouTube → melhores cortes → legendas → MP4s prontos para salvar.
 async function handleOpusOneClickBtn(){
-  await runOpusClipAnalysis();
+  if(opusState.oneClickRunning) return;
+  const input = document.getElementById('opusYoutubeUrl');
+  const url = String(input && input.value || '').trim();
+  if(!url && !opusState.file && !opusState.ytEmbedMode){
+    toast('🔗 Cole o link do YouTube primeiro ou envie um vídeo.', 'warn');
+    if(input) input.focus();
+    return;
+  }
+  opusState.oneClickRunning = true;
+  opusState.autoPrepareExports = true;
+  try{
+    await runOpusClipAnalysis();
+  }finally{
+    opusState.oneClickRunning = false;
+  }
 }
 
 // Carrega instantaneamente o Projeto #P3102218muth (do link oficial https://clip.opus.pro/dashboard?projectId=P3102218muth)
@@ -11900,7 +11915,7 @@ function renderOpusClipsListUI(){
       +   `<button type="button" class="opus-act-btn" onclick="cycleOpusClipAspect(${idx})">📱 ${aspectLabel}</button>`
       +   `<button type="button" class="opus-act-btn ${brollMode === 'cinema_broll' ? 'act-active' : ''}" onclick="toggleOpusClipBroll(${idx})">🎬 ${brollMode === 'cinema_broll' ? 'AI B-Roll: ON' : 'Add B-Roll'}</button>`
       +   `<button type="button" class="opus-act-btn ${c.dubbedAudioBuffer ? 'act-active' : ''}" onclick="selectOpusClip(${idx}, false);dubSelectedOpusClip()">🎙️ Add AI voice-over</button>`
-      +   `<button type="button" class="opus-act-btn" onclick="selectOpusClip(${idx}, false);shareOpusClipToGallery()">📲 Salvar na Galeria</button>`
+      +   `<button type="button" class="opus-act-btn" onclick="selectOpusClip(${idx}, false);shareOpusClipToGallery()">${getCachedOpusClipExport(c) ? '✅ Vídeo pronto • Salvar na Galeria' : '📲 Salvar na Galeria'}</button>`
       +   `<button type="button" class="opus-act-btn" onclick="exportOpusClipXml(${idx})">🎞️ Export XML</button>`
       + `</div>`
 
@@ -12314,6 +12329,10 @@ async function runOpusClipAnalysis(skipUrlCheck = false){
     setTimeout(() => {
       document.getElementById('opusResultWrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 180);
+    if(opusState.autoPrepareExports){
+      opusState.autoPrepareExports = false;
+      setTimeout(() => autoPrepareOpusClipExports(), 220);
+    }
   }catch(e){
     showStatus('opusStatus', '❌ Erro na análise OpusClip: ' + e.message, 'error');
     toast(e.message, 'error');
@@ -12668,6 +12687,7 @@ function finalizarBlobGaleria(blob, clip){
   opusState.lastExportBlob = blob;
   opusState.lastExportFilename = filename;
   opusState.lastExportClipId = clip.id;
+  cacheOpusClipExport(clip, blob, filename);
 
   const expVidEl = document.getElementById('opusExportedVideo');
   if(expVidEl){
@@ -12703,20 +12723,111 @@ function finalizarBlobGaleria(blob, clip){
   })();
 }
 
+function getOpusClipExportSignature(clip){
+  if(!clip) return '';
+  const value = id => {
+    const el = document.getElementById(id);
+    return el ? el.value : '';
+  };
+  return JSON.stringify({
+    id: clip.id,
+    start: clip.startSec,
+    end: clip.endSec,
+    caption: clip.captionText || '',
+    timing: clip.subSegments || [],
+    offset: clip.captionOffsetSec || 0,
+    speed: clip.captionSpeedRate || 1,
+    words: clip.wordsPerPhrase || 2,
+    hook: clip.hookBanner || '',
+    dubbedDuration: clip.dubbedAudioBuffer && Number(clip.dubbedAudioBuffer.duration || 0) || 0,
+    reframe: value('opusReframeMode'),
+    broll: value('opusBrollMode'),
+    captionStyle: value('opusCaptionStyle'),
+    captionPosition: value('opusCaptionPos'),
+    hookMode: value('opusHookBannerMode')
+  });
+}
+
+function getCachedOpusClipExport(clip){
+  if(!clip || !clip.exportBlob || !clip.exportFilename) return null;
+  if(clip.exportSignature !== getOpusClipExportSignature(clip)) return null;
+  return { blob: clip.exportBlob, filename: clip.exportFilename };
+}
+
+function cacheOpusClipExport(clip, blob, filename){
+  if(!clip || !blob || !filename) return;
+  clip.exportBlob = blob;
+  clip.exportFilename = filename;
+  clip.exportSignature = getOpusClipExportSignature(clip);
+  clip.exportedAt = new Date().toISOString();
+}
+
+async function autoPrepareOpusClipExports(){
+  if(opusState.autoPreparingExports || !Array.isArray(opusState.clips) || !opusState.clips.length) return;
+  if(!opusState.fileUrl){
+    showStatus('opusStatus', '⚠️ Os momentos e as falas foram identificados, mas o YouTube não liberou o arquivo de vídeo para este servidor. Nenhum corte simulado foi criado. Tente novamente ou envie o MP4 original para concluir o download.', 'warn');
+    return;
+  }
+  opusState.autoPreparingExports = true;
+  let ready = 0;
+  let mp4Ready = 0;
+  const failed = [];
+  try{
+    for(let index = 0; index < opusState.clips.length; index++){
+      const clip = opusState.clips[index];
+      selectOpusClip(index, false);
+      if(getCachedOpusClipExport(clip)){
+        ready++;
+        if(/^video\/mp4/i.test(clip.exportBlob.type || '')) mp4Ready++;
+        continue;
+      }
+      showStatus('opusStatus', `🎬 Preparando automaticamente o corte ${index + 1}/${opusState.clips.length} com legendas. Deixe esta aba aberta; não é necessário clicar em cada etapa.`, 'info');
+      const blob = await exportSelectedOpusClipMp4({ silentExport: true });
+      if(blob && blob.size > 0){
+        ready++;
+        if(/^video\/mp4/i.test(blob.type || '')) mp4Ready++;
+      }else{
+        failed.push(index + 1);
+      }
+    }
+    selectOpusClip(0, false);
+    renderOpusClipsListUI();
+    if(ready){
+      const formatNote = mp4Ready === ready
+        ? `${mp4Ready} MP4 H.264/AAC pronto${mp4Ready > 1 ? 's' : ''}`
+        : `${ready} vídeo${ready > 1 ? 's' : ''} pronto${ready > 1 ? 's' : ''}; alguns navegadores exportaram WebM`;
+      const failureNote = failed.length ? ` Falha nos cortes ${failed.map(n => '#' + n).join(', ')}.` : '';
+      showStatus('opusStatus', `✅ ${formatNote}. Toque em “📲 Salvar na Galeria” no corte desejado e confirme “Salvar Vídeo” no celular.${failureNote}`, failed.length ? 'warn' : 'success');
+      toast(`✅ ${ready} corte${ready > 1 ? 's' : ''} pronto${ready > 1 ? 's' : ''} para salvar na galeria!`);
+    }else{
+      showStatus('opusStatus', '❌ Os cortes foram encontrados, mas o navegador não conseguiu renderizar os arquivos. Tente pelo Chrome ou Safari atualizado.', 'error');
+    }
+  }catch(error){
+    showStatus('opusStatus', '⚠️ A preparação automática foi interrompida: ' + error.message + '. Você ainda pode baixar cada corte individualmente.', 'warn');
+  }finally{
+    opusState.autoPreparingExports = false;
+  }
+}
+
 async function exportSelectedOpusClipMp4(opts = {}){
   const silentExport = !!(opts && opts.silentExport);
   const idx = opusState.selectedIdx;
   const clip = opusState.clips[idx];
   if(!clip) return toast('Gere os cortes virais primeiro!', 'warn');
 
-  if(opusState.lastExportBlob && opusState.lastExportClipId === clip.id){
+  const cachedExport = getCachedOpusClipExport(clip);
+  if(cachedExport){
+    opusState.lastExportBlob = cachedExport.blob;
+    opusState.lastExportFilename = cachedExport.filename;
+    opusState.lastExportClipId = clip.id;
     if(!silentExport){
-      triggerBlobDownload(opusState.lastExportBlob, opusState.lastExportFilename);
-      toast('⬇️ Download iniciado (cache): ' + opusState.lastExportFilename);
+      triggerBlobDownload(cachedExport.blob, cachedExport.filename);
+      toast('⬇️ Download iniciado: ' + cachedExport.filename);
     }
-    return opusState.lastExportBlob;
+    return cachedExport.blob;
   }
-  opusState.lastExportBlob = null; opusState.lastExportClipId = null; opusState.lastExportClipId = null;
+  opusState.lastExportBlob = null;
+  opusState.lastExportClipId = null;
 
   stopOpusPreviewPlayback();
   const btn = document.getElementById('opusExportMp4Btn');
@@ -13093,6 +13204,7 @@ async function exportSelectedOpusClipMp4(opts = {}){
     opusState.lastExportBlob = blob;
     opusState.lastExportFilename = `opusclip-corte-${clip.rank}-${slug}.${ext}`;
     opusState.lastExportClipId = clip.id;
+    cacheOpusClipExport(clip, blob, opusState.lastExportFilename);
 
     const expVidEl = document.getElementById('opusExportedVideo');
     if(expVidEl){
@@ -13120,24 +13232,38 @@ async function exportSelectedOpusClipMp4(opts = {}){
 }
 
 async function shareOpusClipToGallery(){
-  let blob = opusState.lastExportBlob;
-  if(!blob){
-    blob = await exportSelectedOpusClipMp4({ silentExport: true });
+  const clip = opusState.clips[opusState.selectedIdx];
+  if(!clip) return toast('Selecione um corte primeiro.', 'warn');
+  const cached = getCachedOpusClipExport(clip);
+  if(!cached){
+    showStatus('opusStatus', `🎬 Preparando o corte #${clip.rank}. Quando terminar, toque novamente em “Salvar na Galeria” para abrir o menu do celular.`, 'info');
+    const blob = await exportSelectedOpusClipMp4({ silentExport: true });
     if(!blob) return;
+    showStatus('opusStatus', `✅ Corte #${clip.rank} pronto. Toque novamente em “📲 Salvar na Galeria” e escolha “Salvar Vídeo”.`, 'success');
+    toast('✅ Vídeo pronto! Toque mais uma vez em Salvar na Galeria.');
+    return;
   }
-  const filename = opusState.lastExportFilename || 'corte-viral-opusclip.mp4';
-  const file = new File([blob], filename, { type: blob.type || 'video/mp4' });
-  if(navigator.canShare && navigator.canShare({ files: [file] })){
+
+  const blob = cached.blob;
+  const filename = cached.filename;
+  const mime = blob.type || (/\.webm$/i.test(filename) ? 'video/webm' : 'video/mp4');
+  const file = new File([blob], filename, { type: mime });
+  if(navigator.share && navigator.canShare && navigator.canShare({ files: [file] })){
     try{
-      await navigator.share({ title: filename, text: 'Corte viral criado no DubAI PRO (OpusClip IA)', files: [file] });
-      toast('📲 Compartilhado com sucesso!');
+      await navigator.share({
+        title: `Corte #${clip.rank} — DubAI PRO`,
+        text: 'Escolha Salvar Vídeo para colocar este corte na galeria.',
+        files: [file]
+      });
+      showStatus('opusStatus', '📲 Menu do celular aberto. Para guardar na galeria, escolha “Salvar Vídeo” ou o app Fotos/Arquivos.', 'success');
       return;
     }catch(e){
       if(e && e.name === 'AbortError') return;
     }
   }
   triggerBlobDownload(blob, filename);
-  toast('⬇️ Vídeo salvo na pasta de Downloads / Galeria!');
+  showStatus('opusStatus', `⬇️ Download de ${filename} iniciado. No Android, procure em Downloads ou no app Fotos; no iPhone, abra Compartilhar → Salvar Vídeo quando essa opção estiver disponível.`, 'success');
+  toast('⬇️ Download iniciado: ' + filename);
 }
 
 function downloadSelectedOpusClipSrt(){

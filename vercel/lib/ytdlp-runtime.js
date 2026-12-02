@@ -133,7 +133,7 @@ async function getYoutubeVideoInfoWithYtDlp(videoId, signal) {
 
 async function spawnYoutubeMp4DownloadWithYtDlp(videoId, formatId) {
   const { spawnYtDlp } = await getYtDlpModule();
-  return spawnYtDlp([
+  const args = [
     '--no-warnings',
     '--js-runtimes',
     `node:${process.execPath}`,
@@ -144,7 +144,52 @@ async function spawnYoutubeMp4DownloadWithYtDlp(videoId, formatId) {
     '--socket-timeout',
     '20',
     '--format',
-    String(formatId),
+    String(formatId)
+  ];
+  const ffmpegPath = getFfmpegPath();
+  if (ffmpegPath) args.push('--ffmpeg-location', ffmpegPath, '--merge-output-format', 'mp4');
+  args.push('--output', '-', `${YOUTUBE_WATCH_URL}${encodeURIComponent(videoId)}`);
+  return spawnYtDlp(args);
+}
+
+let cachedFfmpegPath;
+function getFfmpegPath() {
+  if (cachedFfmpegPath !== undefined) return cachedFfmpegPath;
+  try {
+    const candidate = process.env.FFMPEG_PATH || require('ffmpeg-static');
+    cachedFfmpegPath = candidate && require('node:fs').existsSync(candidate) ? candidate : null;
+  } catch (_) {
+    cachedFfmpegPath = null;
+  }
+  return cachedFfmpegPath;
+}
+
+async function spawnYoutubeSourceMp4WithYtDlp(videoId) {
+  const { spawnYtDlp } = await getYtDlpModule();
+  const ffmpegPath = getFfmpegPath();
+  if (!ffmpegPath) {
+    const error = new Error('FFmpeg não está disponível para unir vídeo e áudio.');
+    error.code = 'FFMPEG_UNAVAILABLE';
+    throw error;
+  }
+  return spawnYtDlp([
+    '--no-warnings',
+    '--js-runtimes',
+    `node:${process.execPath}`,
+    '--no-playlist',
+    '--no-progress',
+    '--quiet',
+    '--no-cache-dir',
+    '--socket-timeout',
+    '25',
+    '--ffmpeg-location',
+    ffmpegPath,
+    '--format',
+    'bestvideo[height<=720][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/best[ext=mp4][vcodec^=avc1]/bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]',
+    '--merge-output-format',
+    'mp4',
+    '--postprocessor-args',
+    'Merger+ffmpeg_o:-movflags frag_keyframe+empty_moov',
     '--output',
     '-',
     `${YOUTUBE_WATCH_URL}${encodeURIComponent(videoId)}`
@@ -183,6 +228,7 @@ const spawnDouyinMp4DownloadWithYtDlp = spawnSupportedVideoDownloadWithYtDlp;
 module.exports = {
   getYoutubeVideoInfoWithYtDlp,
   spawnYoutubeMp4DownloadWithYtDlp,
+  spawnYoutubeSourceMp4WithYtDlp,
   spawnDouyinMp4DownloadWithYtDlp,
   spawnSupportedVideoDownloadWithYtDlp
 };

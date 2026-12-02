@@ -1,5 +1,8 @@
 // Lógica de IA compartilhada pelas funções serverless
 
+const { generateRankedHighlights, buildTranscriptFallbackClips } = require('../../lib/ai-shorts-highlights');
+const { getYoutubeVideoInfoWithYtDlp } = require('../../lib/ytdlp-runtime');
+
 // Catálogo built-in da API de voz OpenAI; Marin e Cedar são opções recomendadas de alta qualidade.
 const TTS_VOICES = {
   onyx: 'onyx', nova: 'nova', alloy: 'alloy', echo: 'echo', fable: 'fable',
@@ -3868,7 +3871,7 @@ async function analyzeViralClips({
 }) {
   const totalDur = Math.max(6, Number(durationSec) || 60);
   const count = Math.max(1, Math.min(8, Number(desiredClipsCount) || 4));
-  const fallbackClips = buildSmartViralClipsFallback({
+  let fallbackClips = buildSmartViralClipsFallback({
     fileName,
     durationSec: totalDur,
     clipPrompt,
@@ -3876,6 +3879,7 @@ async function analyzeViralClips({
     desiredClipsCount: count,
     energyPeaks
   });
+  let usingTranscriptFallback = false;
 
   // Constrói a lista unificada de segmentos com timestamps [{ inicio, fim, texto }] (ETAPA 2 -> ETAPA 3)
   let allTimedSegments = Array.isArray(transcricaoSegmentos) && transcricaoSegmentos.length
@@ -3903,6 +3907,16 @@ async function analyzeViralClips({
   }
 
   allTimedSegments = dedupeTimedCaptionSegments(allTimedSegments);
+  const transcriptFallbackClips = buildTranscriptFallbackClips({
+    segments: allTimedSegments,
+    durationSec: totalDur,
+    numClips: count,
+    targetClipLength
+  });
+  if (transcriptFallbackClips.length) {
+    fallbackClips = transcriptFallbackClips;
+    usingTranscriptFallback = true;
+  }
 
   const peaksSummary = (Array.isArray(energyPeaks) ? energyPeaks : []).slice(0, 8).map((p, idx) => {
     const s = Number(p.startSec || 0).toFixed(1);
@@ -3962,14 +3976,40 @@ async function analyzeViralClips({
     return !!(list && list.length >= 1);
   };
 
-  const res = await withRetries(() => chatWithFallback({
-    system: systemPrompt,
-    user: userPrompt,
-    json: true,
-    maxTokens: 3200,
-    preferredModel: aiModel,
-    validator: isValidClipsJson
-  }), 2);
+  // Motor open-source AI-Youtube-Shorts-Generator (MIT): classifica o conteúdo,
+  // processa vídeos longos em janelas e remove cortes sobrepostos pelo score.
+  // O provedor de LLM continua sendo a cadeia já configurada no Dubai Pro.
+  let res = null;
+  if (allTimedSegments.length >= 2) {
+    try {
+      const ranked = await generateRankedHighlights({
+        segments: allTimedSegments,
+        durationSec: totalDur,
+        numClips: count,
+        targetClipLength,
+        clipPrompt,
+        aiModel
+      }, chatWithFallback);
+      res = {
+        text: JSON.stringify({ clips: ranked.highlights }),
+        provider: ranked.provider,
+        contentInfo: ranked.contentInfo
+      };
+    } catch (openSourceEngineError) {
+      console.warn('[opusclip] AI-Youtube-Shorts-Generator fallback:', openSourceEngineError.message);
+    }
+  }
+
+  if (!res) {
+    res = await withRetries(() => chatWithFallback({
+      system: systemPrompt,
+      user: userPrompt,
+      json: true,
+      maxTokens: 3200,
+      preferredModel: aiModel,
+      validator: isValidClipsJson
+    }), 2);
+  }
 
   const getClipTranscriptSegments = (startSec, endSec) => allTimedSegments.filter(sg => {
     if (sg.fim <= startSec || sg.inicio >= endSec) return false;
@@ -4045,7 +4085,7 @@ async function analyzeViralClips({
             ? String(matchingPeak.text).trim()
             : '';
         const rawScore = c.viralityScore ?? c.score_viralidade;
-        const vScore = Math.max(82, Math.min(99, Math.round(Number(rawScore) || fb.viralityScore)));
+        const vScore = Math.max(0, Math.min(100, Math.round(Number(rawScore) || fb.viralityScore)));
         const titleStr = String(c.title || c.titulo || fb.title).trim();
         const reasonStr = String(c.reason || c.motivo || fb.reason).trim();
         return {
@@ -4097,7 +4137,7 @@ async function analyzeViralClips({
       motivo: c.motivo
     })),
     transcricao_segmentos: allTimedSegments,
-    provider: 'opusclip-acoustic-engine',
+    provider: usingTranscriptFallback ? 'transcript-viral-fallback' : 'opusclip-acoustic-engine',
     warning: res.error || null
   };
 }
@@ -4244,7 +4284,8 @@ async function fetchYoutubeVideoInfoAndStream({ url, clipPrompt = '', desiredCli
   let description = '';
   let chapters = [];
   let keywords = [];
-  let durationSec = 42;
+  // Zero significa "duração ainda desconhecida"; nunca deve ser confundido com metadado real.
+  let durationSec = 0;
   let directVideoBase64 = null;
   let directVideoMime = 'video/mp4';
   let directStreamUrl = null;
@@ -4348,8 +4389,34 @@ async function fetchYoutubeVideoInfoAndStream({ url, clipPrompt = '', desiredCli
   if (videoId) {
     const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
-    // 2.1) Metadados oficiais via YouTube oEmbed / Noembed + Extração Direta da Página em paralelo
+    // 2.1) Metadados oficiais via yt-dlp + oEmbed / Noembed + página do player em paralelo.
+    // O yt-dlp fornece a duração real mesmo quando o HTML esconde lengthSeconds em IPs de datacenter.
+    const ytDlpMetadataPromise = (async () => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20000);
+      try {
+        const info = await getYoutubeVideoInfoWithYtDlp(videoId, controller.signal);
+        if (info?.title && !title) title = String(info.title).trim();
+        const channel = info?.channel || info?.uploader || '';
+        if (channel && !author) author = String(channel).trim();
+        if (Number(info?.duration) > 0) durationSec = Number(info.duration);
+        if (info?.description && !description) description = String(info.description).slice(0, 1800);
+        if (Array.isArray(info?.keywords) && info.keywords.length) keywords = info.keywords.slice(0, 18);
+        const progressiveMp4 = (Array.isArray(info?.formats) ? info.formats : []).find(format =>
+          format?.url && /mp4/i.test(format?.mimeType || format?.ext || '')
+          && format?.vcodec !== 'none' && format?.acodec !== 'none'
+        );
+        if (progressiveMp4?.url && !candidateStreamUrls.includes(progressiveMp4.url)) {
+          candidateStreamUrls.push(progressiveMp4.url);
+        }
+      } catch (_) {
+        // Os demais extratores continuam como contingência quando o YouTube bloqueia yt-dlp.
+      } finally {
+        clearTimeout(timeout);
+      }
+    })();
     await Promise.all([
+      ytDlpMetadataPromise,
       (async () => {
         for (const oembedUrl of [
           `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`,
@@ -4649,65 +4716,27 @@ async function fetchYoutubeVideoInfoAndStream({ url, clipPrompt = '', desiredCli
     title = videoId ? `Vídeo YouTube (${videoId})` : 'Vídeo Importado por Link';
   }
 
-  // Se o YouTube ocultou lengthSeconds no IP de datacenter em um vídeo longo/podcast (não-Shorts), garante duração ampla para cortes reais de 2 minutos!
-  if (videoId && durationSec <= 120 && !/\/shorts\//i.test(cleanUrl)) {
-    const isPodcastOrLive = /podpah|flow|podcast|cortes|entrevista|epis[oó]dio|live| inteligência ltda|ticaracaticast|achismos|#\d{2,}/i.test(`${title} ${author}`);
-    durationSec = isPodcastOrLive ? 3600 : 1200;
+  // Se não houve metadado de duração, usa o fim da transcrição real como melhor estimativa.
+  // Nunca transforma automaticamente um vídeo curto em 20 minutos: isso geraria cortes fora da mídia.
+  if (videoId && durationSec <= 0) {
+    const transcriptEnd = timestampedSegments.reduce((max, segment) => Math.max(max, Number(segment?.fim) || 0), 0);
+    if (transcriptEnd >= 4) {
+      durationSec = Math.ceil(transcriptEnd + 0.5);
+    } else if (!/\/shorts\//i.test(cleanUrl)) {
+      const isPodcastOrLive = /podpah|flow|podcast|entrevista|epis[oó]dio|live|ticaracaticast|achismos|#\d{2,}/i.test(`${title} ${author}`);
+      durationSec = isPodcastOrLive ? 3600 : 120;
+    }
   }
+  if (!videoId && durationSec <= 0) durationSec = 42;
 
-  // 3) Leitura Semântica Perfeita via Super-Ensemble Multi-IA (traduz/refina legendas em outros idiomas ou extrai os trechos exatos a partir do título + descrição + capítulos reais do vídeo!)
-  if (!hasVerbatimCaptions || transcriptSegments.length < Math.max(3, Number(desiredClipsCount) || 4)) {
-    try {
-      const count = Math.max(3, Math.min(8, Number(desiredClipsCount) || 4));
-      const rawRef = transcriptSegments.length ? `\nLegendas originais extraídas do vídeo:\n${transcriptSegments.join('\n')}` : '';
-      const descRef = description ? `\nDescrição real do vídeo no YouTube:\n${description.slice(0, 900)}` : '';
-      const chapRef = chapters.length ? `\nCapítulos do vídeo:\n${chapters.join(' | ')}` : '';
-      const kwRef = keywords.length ? `\nPalavras-chave: ${keywords.join(', ')}` : '';
-
-      const sys = [
-        'Você é o motor de Leitura Profunda e Curadoria Viral de Podcasts & Vídeos do OpusClip Pro 3.0.',
-        'Sua tarefa é ler os metadados reais, convidado, apresentadores, descrição, capítulos e legendas do vídeo/podcast do YouTube e extrair os melhores trechos falados em português brasileiro (como falas naturais, diretas, autênticas e completas de corte de 2 minutos) para cortes verticais 9:16 com legendas dinâmicas.',
-        'Se houver legendas originais em outro idioma, traduza e adapte fielmente para português falado natural.',
-        'Responda APENAS um objeto JSON válido neste formato:',
-        '{ "segments": [ "fala completa e autêntica do corte 1 (50 a 80 palavras fiéis ao convidado e tema do episódio)", "fala completa do corte 2 (50 a 80 palavras)", "fala completa do corte 3 (50 a 80 palavras)", "fala completa do corte 4 (50 a 80 palavras)" ] }'
-      ].join('\n');
-      const usr = [
-        `Título Oficial do Vídeo/Podcast no YouTube: "${title}"${author ? ` | Canal: "${author}"` : ''}`,
-        `Objetivo pedido pelo usuário: "${clipPrompt || 'Pegar as melhores partes do podcast e criar vídeos de 2 minutos com legendas'}"`,
-        chapRef,
-        kwRef,
-        descRef,
-        rawRef,
-        `Gere exatamente ${count} trechos longos e naturais falados em português brasileiro (50 a 80 palavras cada) 100% fiéis ao estilo do convidado e tema deste vídeo.`
-      ].filter(Boolean).join('\n');
-
-      const aiRes = await chatWithFallback({
-        system: sys,
-        user: usr,
-        json: true,
-        maxTokens: 1800,
-        validator: txt => {
-          const p = extractJson(txt);
-          return !!(p && Array.isArray(p.segments) && p.segments.length >= 2);
-        }
-      });
-      if (aiRes && aiRes.text) {
-        const parsed = extractJson(aiRes.text);
-        if (parsed && Array.isArray(parsed.segments)) {
-          transcriptSegments = parsed.segments.map(s => String(s || '').trim()).filter(Boolean);
-        }
-      }
-    } catch (_) {}
+  // Usa somente falas extraídas do vídeo. Se não houver legenda oficial, o áudio baixado
+  // será transcrito pelo fluxo Whisper do OpusClip; título e descrição nunca viram falas inventadas.
+  if (!transcriptSegments.length && timestampedSegments.length) {
+    transcriptSegments = timestampedSegments.map(segment => String(segment?.texto || '').trim()).filter(Boolean);
   }
-
-  if (!transcriptSegments.length) {
-    transcriptSegments = [
-      `Olha só esse detalhe incrível sobre ${title}! Quase ninguém percebe isso no começo, mas faz toda a diferença na prática!`,
-      `Aqui está o segredo principal que você precisa dominar sobre ${title}. Presta atenção em como tudo se conecta!`,
-      `Essa é a parte mais comentada de ${title}${author ? ` no canal ${author}` : ''}: direto ao ponto e com resultado real!`,
-      `Se você chegou até esse momento do vídeo sobre ${title}, guarda essa lição porque ela muda completamente o jogo!`
-    ];
-  }
+  const transcriptWarning = transcriptSegments.length
+    ? null
+    : 'Este vídeo não expôs legendas oficiais. A fala será transcrita do áudio antes da curadoria quando o arquivo estiver disponível.';
 
   return {
     ok: true,
@@ -4722,6 +4751,7 @@ async function fetchYoutubeVideoInfoAndStream({ url, clipPrompt = '', desiredCli
     transcriptSegments,
     timestampedSegments,
     hasVerbatimCaptions,
+    transcriptWarning,
     directVideoBase64,
     directVideoMime,
     directStreamUrl,

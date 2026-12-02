@@ -285,12 +285,13 @@ async function handleYtDlpDownload(req, res, videoId, itag) {
   }
 }
 
-async function handleDownload(req, res) {
+async function handleDownload(req, res, sourceOptions = {}) {
   const url = getUrl(req);
-  const videoId = extractYoutubeVideoId(url.searchParams.get('videoId') || '');
-  const itag = Number(url.searchParams.get('itag'));
-  const engine = url.searchParams.get('engine') || 'ytdl-core';
-  if (!videoId || !Number.isSafeInteger(itag) || itag <= 0 || !['ytdl-core', 'yt-dlp'].includes(engine)) {
+  const preferProgressive = sourceOptions.preferProgressive === true;
+  const videoId = extractYoutubeVideoId(sourceOptions.videoId || url.searchParams.get('videoId') || '');
+  const itag = preferProgressive ? 0 : Number(url.searchParams.get('itag'));
+  const engine = preferProgressive ? 'ytdl-core' : url.searchParams.get('engine') || 'ytdl-core';
+  if (!videoId || !preferProgressive && (!Number.isSafeInteger(itag) || itag <= 0) || !['ytdl-core', 'yt-dlp'].includes(engine)) {
     return sendJson(res, 400, { error: 'Parâmetros de vídeo inválidos.', code: 'INVALID_DOWNLOAD_REQUEST' });
   }
   if (engine === 'yt-dlp') return handleYtDlpDownload(req, res, videoId, itag);
@@ -300,7 +301,10 @@ async function handleDownload(req, res) {
   let stream;
   try {
     const { resolver, info } = await resolveYoutubeVideo(videoId, controller.signal);
-    const format = (info.formats || []).find(item => Number(item.itag) === itag && isDownloadableMp4Format(item));
+    const progressiveFormats = normalizeDownloadableFormats(info && info.formats);
+    const format = preferProgressive
+      ? progressiveFormats.find(item => item.height > 0 && item.height <= 720) || progressiveFormats[0]
+      : (info.formats || []).find(item => Number(item.itag) === itag && isDownloadableMp4Format(item));
     if (!format) {
       clearTimeout(timeout);
       return sendJson(res, 410, { error: VIDEO_ERROR_MESSAGES.FORMAT_NOT_FOUND, code: 'FORMAT_NOT_FOUND' });
