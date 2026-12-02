@@ -10,10 +10,7 @@
   ],
   "functions": {
     "api/clips.js": {
-      "includeFiles": [
-        "node_modules/@involvex/**",
-        "node_modules/ffmpeg-static/**"
-      ],
+      "includeFiles": "node_modules/{@involvex,ffmpeg-static}/**",
       "maxDuration": 300
     },
     "api/create.js": {
