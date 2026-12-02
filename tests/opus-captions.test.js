@@ -364,7 +364,7 @@ test('existing caption text is preserved while missing word timings are recovere
   assert.equal(requests.length, 1);
   assert.equal(clip.captionText, 'Fala real do trecho');
   assert.equal(clip.captionTimingGranularity, 'word');
-  assert.deepEqual(clip.subSegments.map(segment => segment.texto), ['Fala', 'real', 'do', 'trecho!']);
+  assert.deepEqual(Array.from(clip.subSegments, segment => segment.texto), ['Fala', 'real', 'do', 'trecho!']);
   assert.equal(context.hasWordTiming(clip), true);
   assert.equal(clip.captionAudioSyncVerified, true);
 
@@ -407,10 +407,43 @@ test('automatic caption text is corrected from the exact cut audio when it diffe
 
   assert.equal(synchronized, 1);
   assert.equal(clip.captionText, 'fala diferente no áudio');
-  assert.deepEqual(clip.subSegments.map(segment => segment.texto), ['fala', 'diferente', 'no', 'áudio']);
+  assert.deepEqual(Array.from(clip.subSegments, segment => segment.texto), ['fala', 'diferente', 'no', 'áudio']);
   assert.equal(context.hasWordTiming(clip), true);
   assert.equal(clip.captionAudioMismatch, false);
   assert.equal(clip.captionAudioSyncVerified, true);
+});
+
+test('three-minute clips transcribe every 120-second audio block with absolute caption times', async () => {
+  const requests = [];
+  const context = readMissingCaptionTranscriber({
+    opusState: { mono12k: new Float32Array(12000 * 181).fill(0.2), fullAudioBuffer: null },
+    encodeWavMono: samples => new Uint8Array(samples.length * 2 + 44),
+    bytesToBase64: bytes => `wav-${bytes.length}`,
+    fetch: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      return {
+        ok: true,
+        json: async () => ({
+          text: `fala ${body.offsetSec}`,
+          segments: [
+            { inicio: body.offsetSec + 0.1, fim: body.offsetSec + 0.3, texto: 'fala' },
+            { inicio: body.offsetSec + 0.4, fim: body.offsetSec + 0.7, texto: String(body.offsetSec) }
+          ],
+          timingGranularity: 'word'
+        })
+      };
+    }
+  });
+  const clip = { startSec: 0, endSec: 180, captionText: '', subSegments: [] };
+  const synchronized = await context.recoverMissingCaptions([clip], true);
+  assert.equal(synchronized, 1);
+  assert.deepEqual(requests.map(request => request.offsetSec), [0, 120]);
+  assert.deepEqual(requests.map(request => request.durationSec), [120, 60]);
+  assert.equal(clip.captionText, 'fala 0 fala 120');
+  assert.equal(clip.subSegments.length, 4);
+  assert.equal(clip.subSegments[2].inicio, 120.1);
+  assert.equal(clip.captionTimingGranularity, 'word');
 });
 
 test('manual caption text is preserved when it differs from the cut audio', async () => {
@@ -656,12 +689,12 @@ test('clips without a transcript do not receive invented fallback captions', () 
   assert.notEqual(end, -1, 'clip fallback should have an end marker');
   const context = {};
   vm.createContext(context);
-  vm.runInContext(`${ai.slice(start, end)}\nglobalThis.buildFallback = buildSmartViralClipsFallback;`, context);
+  vm.runInContext(`const MIN_CLIP_DURATION_SECONDS = 120; const MAX_CLIP_DURATION_SECONDS = 240;\n${ai.slice(start, end)}\nglobalThis.buildFallback = buildSmartViralClipsFallback;`, context);
 
   const clips = context.buildFallback({
     fileName: 'video.mp4',
-    durationSec: 60,
-    targetClipLength: '30-60',
+    durationSec: 120,
+    targetClipLength: '120',
     desiredClipsCount: 1,
     energyPeaks: []
   });

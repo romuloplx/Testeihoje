@@ -13,8 +13,11 @@ test('OpusClip falls back to the server yt-dlp stream when direct YouTube stream
   assert.equal(vercelConfig.functions['api/clips.js'].maxDuration, 300);
 });
 
-test('OpusClip displays a playable YouTube preview instead of a static thumbnail when extraction falls back', () => {
-  assert.match(html, /www\.youtube\.com\/embed\/\$\{encodeURIComponent\(ytId\)\}\?playsinline=1&controls=1&autoplay=0/);
+test('failed YouTube acquisition requests the real mobile file instead of presenting an embed as an exportable cut', () => {
+  assert.match(html, /O YouTube não liberou o arquivo para este servidor/);
+  assert.match(html, /Abrir \/ compartilhar no YTDLnis/);
+  assert.match(html, /Nenhum corte foi gerado/);
+  assert.doesNotMatch(html, /loadOpusProjectP3102218|generateOpusDemoVideo/);
 });
 
 test('large-file dubbing has a WebAudio capture path for browsers without HTMLMediaElement.captureStream', () => {

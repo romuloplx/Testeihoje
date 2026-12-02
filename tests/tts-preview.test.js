@@ -30,7 +30,7 @@ test('voice previews use the selected voice strictly and never silently switch t
     const avatarTts = clientFunction(html, 'async function synthesizeAvatarSpeech(', '\nasync function toggleAvatarLivePreview(){');
     const avatarPreview = clientFunction(html, 'async function toggleAvatarLivePreview(){', '\nconst AVATAR_SCRIPT_TEMPLATES');
     const createVideo = clientFunction(html, 'async function buildCreateVideo(){', '\nfunction downloadSceneImages(){');
-    const podcastDemo = clientFunction(html, 'async function generateOpusDemoVideo(){', '\n// Varre a energia acústica real');
+    const opusExport = clientFunction(html, 'async function exportSelectedOpusClipMp4(', '\nasync function shareOpusClipToGallery');
 
     assert.match(preview, /voice,exactTextOnly:true/);
     assert.match(preview, /prévia indisponível|Voz selecionada indisponível/);
@@ -47,8 +47,7 @@ test('voice previews use the selected voice strictly and never silently switch t
     assert.match(html, /avatarVoice:\s*voice/);
     assert.match(createVideo, /selectedVoiceErrors\.length/);
     assert.match(createVideo, /Voz selecionada indisponível/);
-    assert.match(podcastDemo, /Voz selecionada indisponível/);
-    assert.doesNotMatch(podcastDemo, /audioBuffer: null/);
+    assert.doesNotMatch(opusExport, /synthesizeAvatarSpeech|fetchSceneAudio|speechSynthesis\.speak/);
   }
 });
 

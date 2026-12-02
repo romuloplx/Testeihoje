@@ -20,6 +20,18 @@ test('DubAI PRO has an installable PWA shell and keeps API responses out of offl
   assert.match(worker, /url\.pathname\.startsWith\('\/api\/'\)/);
 });
 
+test('installed PWA accepts a shared local video without sending media to the server', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../public/manifest.webmanifest'), 'utf8'));
+  const worker = fs.readFileSync(path.join(__dirname, '../public/sw.js'), 'utf8');
+  assert.equal(manifest.share_target.action, '/share-video');
+  assert.equal(manifest.share_target.method, 'POST');
+  assert.equal(manifest.share_target.params.files[0].name, 'video');
+  assert.match(worker, /request\.method === 'POST' && url\.pathname === '\/share-video'/);
+  assert.match(worker, /caches\.open\(SHARED_MEDIA_CACHE\)/);
+  assert.match(worker, /Response\.redirect\('\/\?sharedVideo=1', 303\)/);
+  assert.match(html, /async function consumeSharedOpusMedia\(\)/);
+});
+
 test('quick dubbing keeps captions, social metadata, and automatic video export without a music panel', () => {
   assert.match(html, /id="dubQuickModeBtn" onclick="startQuickDubbing\(\)"/);
   assert.match(html, /setValue\('dubBurnSubs','yes'\)/);

@@ -16,6 +16,7 @@ build/
 local.properties
 *.log
 captures/
+artifacts/
 .externalNativeBuild/
 .cxx/
 *.aab

@@ -56,9 +56,9 @@ module.exports = async (req, res) => {
 
     const out = await analyzeViralClips({
       fileName: body.fileName || 'video.mp4',
-      durationSec: body.durationSec || 60,
+      durationSec: body.durationSec || 0,
       clipPrompt: body.clipPrompt || '',
-      targetClipLength: body.targetClipLength || '30-60',
+      targetClipLength: body.targetClipLength || '120',
       desiredClipsCount: body.desiredClipsCount || 4,
       energyPeaks: body.energyPeaks || [],
       transcricaoSegmentos: body.transcricaoSegmentos || [],
@@ -96,6 +96,10 @@ module.exports = async (req, res) => {
       project
     });
   } catch (e) {
-    return send(res, 500, { error: 'Erro no motor OpusClip IA: ' + (e.message || 'falha inesperada') });
+    const tooShort = e && e.code === 'SOURCE_TOO_SHORT_FOR_TWO_MINUTE_CLIPS';
+    return send(res, tooShort ? 422 : 500, {
+      error: tooShort ? e.message : 'Erro no motor OpusClip IA: ' + (e.message || 'falha inesperada'),
+      code: tooShort ? e.code : 'OPUSCLIP_ANALYSIS_FAILED'
+    });
   }
 };

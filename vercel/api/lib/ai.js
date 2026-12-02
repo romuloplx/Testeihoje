@@ -1,6 +1,6 @@
 // Lógica de IA compartilhada pelas funções serverless
 
-const { generateRankedHighlights, buildTranscriptFallbackClips } = require('../../lib/ai-shorts-highlights');
+const { generateRankedHighlights, buildTranscriptFallbackClips, dedupeHighlights, MIN_CLIP_DURATION_SECONDS, MAX_CLIP_DURATION_SECONDS } = require('../../lib/ai-shorts-highlights');
 const { getYoutubeVideoInfoWithYtDlp } = require('../../lib/ytdlp-runtime');
 
 // Catálogo built-in da API de voz OpenAI; Marin e Cedar são opções recomendadas de alta qualidade.
@@ -3715,13 +3715,14 @@ async function transcribeClipSegment({ audioBase64, audioMime = 'audio/wav', lan
 }
 
 function buildSmartViralClipsFallback({ fileName, durationSec, clipPrompt, targetClipLength, desiredClipsCount, energyPeaks }) {
-  const totalDur = Math.max(8, Number(durationSec) || 60);
-  const count = Math.max(1, Math.min(8, Number(desiredClipsCount) || 4));
+  const totalDur = Math.max(0, Number(durationSec) || 0);
+  if (totalDur < MIN_CLIP_DURATION_SECONDS) return [];
   const lenPref = String(targetClipLength || '120');
-  const idealSpan = (lenPref === '120' || lenPref === '2min') ? 120 : lenPref === '15-30' ? 22 : lenPref === '60-90' ? 75 : 45;
-  const clipSpan = totalDur >= idealSpan * 1.15
-    ? idealSpan
-    : Math.min(Math.max(6, totalDur / Math.max(1, count * 0.85)), idealSpan);
+  const requestedSpan = lenPref === '180' || lenPref === '3min' ? 180 : lenPref === '240' || lenPref === '4min' ? 240 : MIN_CLIP_DURATION_SECONDS;
+  const idealSpan = Math.max(MIN_CLIP_DURATION_SECONDS, Math.min(MAX_CLIP_DURATION_SECONDS, requestedSpan));
+  const clipSpan = idealSpan;
+  const requestedCount = Math.max(1, Math.min(8, Number(desiredClipsCount) || 4));
+  const count = Math.max(1, Math.min(requestedCount, Math.floor(totalDur / clipSpan)));
 
   const rawPeaks = Array.isArray(energyPeaks) && energyPeaks.length ? energyPeaks : [];
   const cleanFileTopic = String(fileName || 'Vídeo')
@@ -3771,7 +3772,7 @@ function buildSmartViralClipsFallback({ fileName, durationSec, clipPrompt, targe
         ? Math.min(45, totalDur * 0.10)
         : 0;
   const safeMaxEnd = totalDur > 600 ? totalDur * 0.90 : totalDur;
-  const usableSpan = Math.max(clipSpan + 5, safeMaxEnd - safeMinStart);
+  const usableSpan = Math.max(clipSpan, safeMaxEnd - safeMinStart);
 
   const clips = [];
   for (let i = 0; i < count; i++) {
@@ -3782,18 +3783,12 @@ function buildSmartViralClipsFallback({ fileName, durationSec, clipPrompt, targe
     if (totalDur > 600 && startSec < safeMinStart && (!pk || !pk.hasRealTimestamp)) {
       startSec = safeMinStart + ((usableSpan - clipSpan) * (i / Math.max(1, count - 1 || 1)));
     }
-    let endSec = pk && Number.isFinite(Number(pk.endSec)) && Number(pk.endSec) > startSec + 3
-      ? Number(pk.endSec)
-      : Math.min(totalDur, startSec + clipSpan);
-    if ((lenPref === '120' || lenPref === '2min') && totalDur >= 130) {
-      startSec = Math.max(0, Math.min(totalDur - 120, startSec));
-      endSec = Math.min(totalDur, startSec + 120);
-    }
-    if (endSec > totalDur) endSec = totalDur;
-    if (endSec - startSec < 4) startSec = Math.max(0, endSec - Math.min(totalDur, 12));
+    startSec = Math.max(0, Math.min(totalDur - clipSpan, startSec));
+    const endSec = Math.min(totalDur, startSec + clipSpan);
 
     const tpl = viralTemplates[i % viralTemplates.length];
-    const baseScore = Math.max(85, Math.min(99, 98 - i * 3));
+    const energy = Math.max(0, Math.min(1, Number(pk && pk.energyScore) || 0.72));
+    const baseScore = Math.max(40, Math.min(94, Math.round(48 + energy * 42 - i * 2)));
     const spokenText = (pk && pk.text && String(pk.text).trim().length > 0)
       ? String(pk.text).trim()
       : '';
@@ -3805,7 +3800,7 @@ function buildSmartViralClipsFallback({ fileName, durationSec, clipPrompt, targe
       hookBanner: tpl.hookBanner,
       startSec: Number(startSec.toFixed(1)),
       endSec: Number(endSec.toFixed(1)),
-      durationSec: Number(Math.max(3, endSec - startSec).toFixed(1)),
+      durationSec: Number((endSec - startSec).toFixed(1)),
       viralityScore: baseScore,
       metrics: {
         hook: Math.min(99, baseScore + 1),
@@ -3863,13 +3858,18 @@ async function analyzeViralClips({
   fileName = 'video.mp4',
   durationSec = 60,
   clipPrompt = '',
-  targetClipLength = '30-60',
+  targetClipLength = '120',
   desiredClipsCount = 4,
   energyPeaks = [],
   transcricaoSegmentos = [],
   aiModel = 'auto-router'
 }) {
-  const totalDur = Math.max(6, Number(durationSec) || 60);
+  const totalDur = Math.max(0, Number(durationSec) || 0);
+  if (totalDur < MIN_CLIP_DURATION_SECONDS) {
+    const error = new Error('Envie um vídeo com pelo menos 2 minutos. O DubAI PRO não estica nem repete imagens para fingir essa duração.');
+    error.code = 'SOURCE_TOO_SHORT_FOR_TWO_MINUTE_CLIPS';
+    throw error;
+  }
   const count = Math.max(1, Math.min(8, Number(desiredClipsCount) || 4));
   let fallbackClips = buildSmartViralClipsFallback({
     fileName,
@@ -3934,7 +3934,8 @@ async function analyzeViralClips({
     'Você é um editor especialista em vídeos virais (TikTok, Reels, YouTube Shorts) e o motor de Curadoria Semântica do OpusClip Pro (ClipAnything™ + Virality Score™).',
     'Sua tarefa é analisar a transcrição de um vídeo com timestamps e picos de energia acústica e identificar os melhores cortes virais.',
     'Regras:',
-    `- Gere exatamente ${count} cortes virais dentro da duração total do vídeo (${totalDur.toFixed(1)}s).`,
+    `- Gere até ${count} cortes virais não sobrepostos dentro da duração total do vídeo (${totalDur.toFixed(1)}s); não repita trechos para completar a quantidade.`,
+    `- Cada corte deve ter entre ${MIN_CLIP_DURATION_SECONDS} e ${MAX_CLIP_DURATION_SECONDS} segundos, com duração preferencial de ${targetClipLength} segundos.`,
     '- Cada corte precisa ter uma história completa (Gancho forte no início, desenvolvimento e conclusão impactante).',
     '- Retorne ESTRITAMENTE um JSON válido (sem markdown) no formato:',
     '{',
@@ -4047,7 +4048,8 @@ async function analyzeViralClips({
   if (!res.error && res.text) {
     const rawList = extractClipsList(res.text);
     if (rawList && rawList.length) {
-      const want2Min = String(targetClipLength) === '120' || String(targetClipLength) === '2min';
+      const requestedTarget = Number.parseInt(String(targetClipLength || '120'), 10);
+      const targetSpan = Math.max(MIN_CLIP_DURATION_SECONDS, Math.min(MAX_CLIP_DURATION_SECONDS, Number.isFinite(requestedTarget) ? requestedTarget : MIN_CLIP_DURATION_SECONDS));
       const normalized = rawList.slice(0, count).map((c, idx) => {
         const fb = fallbackClips[idx] || fallbackClips[0];
         const rawStart = c.startSec ?? c.inicio;
@@ -4056,12 +4058,10 @@ async function analyzeViralClips({
         let e = Number.isFinite(Number(rawEnd)) ? Number(rawEnd) : fb.endSec;
         // Em podcasts longos (>600s), evita pegar os minutos iniciais de tela de espera
         if (totalDur > 600 && s < (totalDur >= 1800 ? 600 : 180)) s = fb.startSec;
-        if (want2Min && totalDur >= 130) {
-          s = Math.max(0, Math.min(totalDur - 120, s));
-          e = Math.min(totalDur, s + 120);
-        } else {
-          s = Math.max(0, Math.min(totalDur - 3, s));
-          e = Math.max(s + 3, Math.min(totalDur, e));
+        s = Math.max(0, Math.min(totalDur - MIN_CLIP_DURATION_SECONDS, s));
+        e = Math.min(totalDur, s + targetSpan);
+        if (e - s < MIN_CLIP_DURATION_SECONDS) {
+          e = Math.min(totalDur, s + MIN_CLIP_DURATION_SECONDS);
         }
         // Se a janela original tinha transcrição real da fala do vídeo, preserva 100% da fala real!
         const matchingSegsText = getClipTranscriptSegments(s, e)
@@ -4095,13 +4095,13 @@ async function analyzeViralClips({
           hookBanner: String(c.hookBanner || titleStr.toUpperCase().slice(0, 42) || fb.hookBanner).trim(),
           startSec: Number(s.toFixed(1)),
           endSec: Number(e.toFixed(1)),
-          durationSec: Number(Math.max(3, e - s).toFixed(1)),
+          durationSec: Number((e - s).toFixed(1)),
           viralityScore: vScore,
           metrics: {
-            hook: Math.max(80, Math.min(99, Math.round(Number(c.metrics?.hook) || vScore))),
-            flow: Math.max(80, Math.min(99, Math.round(Number(c.metrics?.flow) || vScore - 1))),
-            value: Math.max(80, Math.min(99, Math.round(Number(c.metrics?.value) || vScore))),
-            trend: Math.max(80, Math.min(99, Math.round(Number(c.metrics?.trend) || vScore - 1)))
+            hook: Math.max(0, Math.min(99, Math.round(Number(c.metrics?.hook) || vScore))),
+            flow: Math.max(0, Math.min(99, Math.round(Number(c.metrics?.flow) || vScore - 1))),
+            value: Math.max(0, Math.min(99, Math.round(Number(c.metrics?.value) || vScore))),
+            trend: Math.max(0, Math.min(99, Math.round(Number(c.metrics?.trend) || vScore - 1)))
           },
           reason: reasonStr,
           captionText: realTranscript,
@@ -4110,7 +4110,8 @@ async function analyzeViralClips({
         };
       });
       normalized.sort((a, b) => b.viralityScore - a.viralityScore);
-      const enriched = attachSubSegmentsAndSchema(normalized);
+      const uniqueNormalized = dedupeHighlights(normalized).slice(0, count).map((clip, index) => ({ ...clip, rank: index + 1 }));
+      const enriched = attachSubSegmentsAndSchema(uniqueNormalized);
       return {
         clips: enriched,
         cortes_sugeridos: enriched.map(c => ({
