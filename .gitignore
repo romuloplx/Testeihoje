@@ -17,6 +17,8 @@ local.properties
 *.log
 captures/
 artifacts/
+/bin/yt-dlp-nightly
+/vercel/bin/yt-dlp-nightly
 .externalNativeBuild/
 .cxx/
 *.aab

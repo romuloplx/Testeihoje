@@ -1,15 +1,34 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
 const YOUTUBE_WATCH_URL = 'https://www.youtube.com/watch?v=';
 let ytDlpModulePromise;
 
+function getYtDlpBinaryPath() {
+  const candidates = [
+    process.env.YTDLP_PATH,
+    path.resolve(__dirname, '..', 'bin', 'yt-dlp-nightly'),
+    path.resolve(process.cwd(), 'bin', 'yt-dlp-nightly')
+  ].filter(Boolean);
+  const binaryPath = candidates.find(candidate => fs.existsSync(candidate));
+  if (!binaryPath) {
+    const error = new Error('O executável yt-dlp nightly não está disponível. Execute npm run postinstall.');
+    error.code = 'YTDLP_UNAVAILABLE';
+    throw error;
+  }
+  return binaryPath;
+}
+
 function getYtDlpModule() {
   if (!ytDlpModulePromise) {
-    ytDlpModulePromise = import('@involvex/yt-dlp').then(module => {
-      if (typeof module.spawnYtDlp !== 'function') {
-        throw new Error('O executável yt-dlp não está disponível neste servidor.');
-      }
-      return module;
+    ytDlpModulePromise = Promise.resolve().then(() => {
+      const binaryPath = getYtDlpBinaryPath();
+      return {
+        spawnYtDlp: args => spawn(binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+      };
     }).catch(error => {
       ytDlpModulePromise = null;
       throw error;
@@ -116,6 +135,7 @@ async function getYoutubeVideoInfoWithYtDlp(videoId, signal) {
     '--js-runtimes',
     `node:${process.execPath}`,
     '--no-playlist',
+    '--no-cache-dir',
     '--skip-download',
     '--dump-single-json',
     '--socket-timeout',
@@ -216,7 +236,7 @@ async function spawnSupportedVideoDownloadWithYtDlp(videoUrl, signal) {
     '--socket-timeout',
     '30',
     '--format',
-    'best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]',
+    'best[ext=mp4][vcodec!=none][acodec!=none]',
     '--output',
     '-',
     videoUrl

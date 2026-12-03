@@ -1,8 +1,7 @@
 'use strict';
 
 const { spawnSupportedVideoDownloadWithYtDlp } = require('./ytdlp-runtime');
-const { streamYtDlpProcess, handleDownload: handleYoutubeDownload } = require('./youtube-download-handler');
-const { extractYoutubeVideoId } = require('./youtube-download');
+const { streamYtDlpProcess } = require('./youtube-download-handler');
 
 const SUPPORTED_VIDEO_DOMAINS = {
   douyin: ['douyin.com', 'iesdouyin.com'],
@@ -93,10 +92,6 @@ async function handleSupportedVideoDownload(req, res, rawUrl) {
   }
 
   const platform = getVideoPlatform(videoUrl);
-  if (platform === 'youtube') {
-    const videoId = extractYoutubeVideoId(videoUrl);
-    return handleYoutubeDownload(req, res, { videoId, preferProgressive: true });
-  }
   const label = platform === 'youtube' ? 'YouTube' : platform === 'tiktok' ? 'TikTok' : 'Douyin';
   const prefix = `[${platform}-download]`;
   const controller = new AbortController();
