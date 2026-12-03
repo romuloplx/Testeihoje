@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Preparar cookies do YouTube — DubAI PRO</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#070b17;color:#e2e8f0;font:16px/1.5 system-ui,-apple-system,sans-serif;padding:24px}main{max-width:680px;margin:30px auto;background:#111827;border:1px solid #273449;border-radius:20px;padding:24px;box-shadow:0 20px 60px #0006}h1{font-size:25px;line-height:1.2;margin:0 0 12px}h2{font-size:17px;margin:26px 0 8px}p,li{color:#aebbd0}ol{padding-left:22px}.safe{border:1px solid #10b98166;background:#052e2b;color:#a7f3d0;padding:13px;border-radius:12px}.warning{border-left:3px solid #f59e0b;padding-left:12px}label{display:block;font-weight:750;margin:20px 0 8px}input[type=file]{display:block;width:100%;padding:16px;border:1px dashed #64748b;border-radius:12px;background:#0b1220;color:#e2e8f0}button{border:0;border-radius:12px;padding:13px 18px;background:#10b981;color:#032117;font-weight:850;font-size:15px;cursor:pointer;margin-top:14px;width:100%}button:disabled{opacity:.45;cursor:not-allowed}textarea{width:100%;min-height:150px;resize:vertical;border:1px solid #334155;border-radius:12px;background:#050914;color:#cbd5e1;padding:12px;font:12px/1.4 monospace;margin-top:12px}#status{min-height:24px;font-weight:650;margin-top:12px}.error{color:#fda4af}.success{color:#6ee7b7}a{color:#7dd3fc}small{color:#94a3b8}.hidden{display:none}
+  </style>
+</head>
+<body>
+<main>
+  <h1>Preparar acesso ao YouTube</h1>
+  <p class="safe"><strong>Processamento somente neste aparelho.</strong> Esta página não envia nem salva o arquivo. Não há analytics, requisições de rede ou integração com o conversor.</p>
+  <h2>1. Exporte sua própria sessão</h2>
+  <ol>
+    <li>No YTDLnis, abra <strong>Mais → Cookies</strong>.</li>
+    <li>Crie um cookie para <strong>https://youtube.com</strong> e entre na sua própria conta na janela aberta.</li>
+    <li>Ative <strong>Usar cookies</strong>, conclua o acesso e use o menu para <strong>Exportar como arquivo .txt</strong>.</li>
+  </ol>
+  <p class="warning">Cookies funcionam como uma sessão autenticada. Não envie o arquivo ou o código gerado nesta conversa. Considere uma conta secundária e encerre a sessão/revogue o acesso se suspeitar de exposição.</p>
+  <h2>2. Converta localmente</h2>
+  <label for="cookieFile">Selecione o cookies.txt exportado</label>
+  <input id="cookieFile" type="file" accept=".txt,text/plain">
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="result" class="hidden">
+    <label for="encoded">Valor para YTDLP_COOKIES_BASE64</label>
+    <textarea id="encoded" readonly spellcheck="false" autocomplete="off"></textarea>
+    <button id="copy" type="button">Copiar valor protegido</button>
+    <p><small>Se a cópia automática não funcionar, toque no campo, selecione tudo e copie manualmente.</small></p>
+  </div>
+  <h2>3. Cadastre diretamente na Vercel</h2>
+  <ol>
+    <li>Abra o projeto <strong>dubai-pro → Settings → Environment Variables</strong>.</li>
+    <li>Nome: <strong>YTDLP_COOKIES_BASE64</strong>. Valor: o código copiado acima.</li>
+    <li>Marque somente <strong>Preview</strong>. Não marque Production nem Development.</li>
+    <li>Salve e avise apenas <strong>“Cookies configurados”</strong> nesta conversa — sem colar o valor.</li>
+  </ol>
+  <p><a href="/">← Voltar ao DubAI PRO</a></p>
+</main>
+<script>
+(() => {
+  'use strict';
+  const fileInput = document.getElementById('cookieFile');
+  const result = document.getElementById('result');
+  const encoded = document.getElementById('encoded');
+  const status = document.getElementById('status');
+  const copy = document.getElementById('copy');
+  const show = (message, kind) => {
+    status.textContent = message;
+    status.className = kind || '';
+  };
+  fileInput.addEventListener('change', async () => {
+    result.classList.add('hidden');
+    encoded.value = '';
+    copy.disabled = true;
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return show('Selecione o arquivo exportado.', 'error');
+    if (file.size > 1024 * 1024) return show('O arquivo excede 1 MB; exporte somente os cookies do YouTube.', 'error');
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if (!text.startsWith('# Netscape HTTP Cookie File') || text.includes('\0') || !text.includes('\t')) {
+        return show('Formato inválido. Exporte um cookies.txt no formato Netscape.', 'error');
+      }
+      let binary = '';
+      for (let offset = 0; offset < bytes.length; offset += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+      }
+      encoded.value = btoa(binary);
+      result.classList.remove('hidden');
+      copy.disabled = false;
+      show('Arquivo validado e convertido neste aparelho. Nada foi enviado.', 'success');
+    } catch (_) {
+      show('Não foi possível ler esse arquivo como cookies.txt UTF-8.', 'error');
+    }
+  });
+  copy.addEventListener('click', async () => {
+    if (!encoded.value) return;
+    try {
+      await navigator.clipboard.writeText(encoded.value);
+      show('Copiado. Cole somente no campo secreto da Vercel.', 'success');
+    } catch (_) {
+      encoded.focus();
+      encoded.select();
+      show('Cópia automática bloqueada. O valor está selecionado; use Copiar no menu do aparelho.', 'error');
+    }
+  });
+})();
+</script>
+</body>
+</html>

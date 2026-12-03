@@ -3,6 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const os = require('node:os');
+const crypto = require('node:crypto');
 
 const YOUTUBE_WATCH_URL = 'https://www.youtube.com/watch?v=';
 let ytDlpModulePromise;
@@ -22,12 +24,45 @@ function getYtDlpBinaryPath() {
   return binaryPath;
 }
 
+function createYtDlpAuth() {
+  const encoded = String(process.env.YTDLP_COOKIES_BASE64 || '').trim();
+  if (!encoded) return { args: [], cleanup() {} };
+  if (encoded.length > 1_500_000 || !/^[A-Za-z0-9+/=\s]+$/.test(encoded)) {
+    const error = new Error('O segredo YTDLP_COOKIES_BASE64 não contém Base64 válido.');
+    error.code = 'YTDLP_COOKIES_INVALID';
+    throw error;
+  }
+  const contents = Buffer.from(encoded.replace(/\s/g, ''), 'base64').toString('utf8');
+  if (!contents.startsWith('# Netscape HTTP Cookie File') || contents.includes('\0') || !contents.includes('\t')) {
+    const error = new Error('Exporte os cookies no formato Netscape antes de gerar YTDLP_COOKIES_BASE64.');
+    error.code = 'YTDLP_COOKIES_INVALID';
+    throw error;
+  }
+  const cookiePath = path.join(os.tmpdir(), `dubai-youtube-${process.pid}-${crypto.randomUUID()}.txt`);
+  fs.writeFileSync(cookiePath, contents, { mode: 0o600, flag: 'wx' });
+  let removed = false;
+  return {
+    args: ['--cookies', cookiePath],
+    cleanup() {
+      if (removed) return;
+      removed = true;
+      try { fs.unlinkSync(cookiePath); } catch (_) {}
+    }
+  };
+}
+
 function getYtDlpModule() {
   if (!ytDlpModulePromise) {
     ytDlpModulePromise = Promise.resolve().then(() => {
       const binaryPath = getYtDlpBinaryPath();
       return {
-        spawnYtDlp: args => spawn(binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+        spawnYtDlp: args => {
+          const auth = createYtDlpAuth();
+          const child = spawn(binaryPath, [...auth.args, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+          child.once('error', auth.cleanup);
+          child.once('close', auth.cleanup);
+          return child;
+        }
       };
     }).catch(error => {
       ytDlpModulePromise = null;
