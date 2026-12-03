@@ -78,6 +78,8 @@ test('mobile cookie helper converts locally and has no network or third-party co
   assert.match(helper, /YTDLP_COOKIES_BASE64/);
   assert.match(helper, /file\.arrayBuffer\(\)/);
   assert.match(helper, /btoa\(binary\)/);
+  assert.match(helper, /connect-src 'none'/);
+  assert.match(helper, /default-src 'none'/);
   assert.doesNotMatch(helper, /fetch\s*\(|XMLHttpRequest|sendBeacon|<script[^>]+src=/i);
 });
 
